@@ -1,0 +1,85 @@
+name: Prepare release
+
+# Manually triggered from the Actions tab: bumps __version__ in
+# fms_yaml_tools/__init__.py and opens a "Release <version>" pull request.
+# Merging that PR runs tag_release.yaml, which tags the merge commit and
+# drafts the GitHub release.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version (e.g. 2026.03 or 2026.03.01)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ inputs.version }}
+      BRANCH: release/${{ inputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: main
+          fetch-depth: 0
+          submodules: recursive
+
+      - name: Validate version
+        run: |
+          if ! [[ "$VERSION" =~ ^[0-9]{4}\.[0-9]{2}(\.[0-9]{2})?$ ]]; then
+            echo "::error::Version '$VERSION' must look like YYYY.NN or YYYY.NN.NN"
+            exit 1
+          fi
+          if git rev-parse -q --verify "refs/tags/$VERSION" >/dev/null; then
+            echo "::error::Tag '$VERSION' already exists"
+            exit 1
+          fi
+          if git ls-remote --exit-code --heads origin "$BRANCH" >/dev/null; then
+            echo "::error::Branch '$BRANCH' already exists; close or merge its PR first"
+            exit 1
+          fi
+
+      - name: Update __version__
+        run: |
+          sed -i -E "s/^__version__ = \".*\"$/__version__ = \"$VERSION\"/" fms_yaml_tools/__init__.py
+          if git diff --quiet; then
+            echo "::error::fms_yaml_tools/__init__.py already has __version__ = \"$VERSION\""
+            exit 1
+          fi
+          git diff
+
+      # PRs opened with GITHUB_TOKEN don't trigger python_tests.yaml, so test here.
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.x"
+      - name: Lint and test
+        run: |
+          python -m pip install --upgrade pip
+          pip install flake8 pyyaml click jsonschema
+          flake8
+          python -m unittest discover -s test
+
+      - name: Commit, push and open pull request
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$BRANCH"
+          git commit -am "Release $VERSION"
+          git push origin "$BRANCH"
+          gh pr create --base main --head "$BRANCH" --title "Release $VERSION" --body \
+          "Sets \`__version__\` in \`fms_yaml_tools/__init__.py\` to \`$VERSION\`.
+
+          Merging this PR tags the merge commit as \`$VERSION\` and creates a **draft** GitHub release
+          with generated notes (see \`.github/workflows/tag_release.yaml\`). Publish the draft to finish.
+
+          flake8 and the unit tests passed in the [Prepare release run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID).
+          The regular test workflow does not run on PRs opened by GitHub Actions.
+
+          Started by @$GITHUB_ACTOR."
