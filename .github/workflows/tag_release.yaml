@@ -1,0 +1,55 @@
+name: Tag and release
+
+# Runs when a "release/<version>" PR (opened by prepare_release.yaml) is merged
+# into main: tags the merge commit and creates a draft GitHub release.
+
+on:
+  pull_request:
+    types: [closed]
+    branches: [main]
+
+permissions:
+  contents: write
+
+jobs:
+  tag-and-release:
+    if: github.event.pull_request.merged && startsWith(github.head_ref, 'release/')
+    runs-on: ubuntu-latest
+    env:
+      BRANCH: ${{ github.head_ref }}
+      SHA: ${{ github.event.pull_request.merge_commit_sha }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.pull_request.merge_commit_sha }}
+
+      - name: Check version matches branch
+        id: version
+        run: |
+          VERSION="${BRANCH#release/}"
+          PKG_VERSION=$(sed -n -E 's/^__version__ = "(.*)"$/\1/p' fms_yaml_tools/__init__.py)
+          if [ "$PKG_VERSION" != "$VERSION" ]; then
+            echo "::error::__version__ is '$PKG_VERSION' but branch is '$BRANCH'; not tagging"
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      # Push the tag explicitly: a draft release doesn't create its tag until published.
+      - name: Create tag
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "$VERSION" -m "Release $VERSION" "$SHA"
+          git push origin "refs/tags/$VERSION"
+
+      - name: Create draft release
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          gh release create "$VERSION" --draft --generate-notes --verify-tag --title "$VERSION"
+
+      - name: Delete release branch
+        run: git push origin --delete "$BRANCH" || echo "Branch already deleted"
